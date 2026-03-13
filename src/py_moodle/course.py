@@ -59,6 +59,87 @@ def get_course_context_id(
         raise MoodleCourseError(f"Failed to fetch course page to get context ID: {e}")
 
 
+def _list_enrolled_courses_fallback(
+    session: requests.Session,
+    base_url: str,
+    sesskey: str,
+    token: str | None = None,
+) -> List[Dict[str, Any]] | None:
+    """Fallback for non-admin users: list only enrolled courses.
+
+    Uses ``core_enrol_get_users_courses`` via the REST API (token) which
+    works for regular users (teachers, students) without requiring
+    site-wide course listing permissions.
+
+    Returns:
+        Sorted list of course dicts, or ``None`` if the fallback also fails.
+    """
+    import re
+
+    try:
+        # Get the current user's ID from the dashboard page
+        user_id = None
+        resp = session.get(f"{base_url}/my/")
+        for pattern in [
+            r'data-userid="(\d+)"',
+            r'/user/profile\.php\?id=(\d+)',
+            r'"userid"\s*:\s*(\d+)',
+        ]:
+            user_id_match = re.search(pattern, resp.text)
+            if user_id_match:
+                user_id = int(user_id_match.group(1))
+                break
+
+        if not user_id:
+            return None
+
+        # Prefer REST API with token (AJAX may lack permissions too)
+        if token:
+            resp = session.post(
+                f"{base_url}/webservice/rest/server.php",
+                data={
+                    "wstoken": token,
+                    "wsfunction": "core_enrol_get_users_courses",
+                    "moodlewsrestformat": "json",
+                    "userid": user_id,
+                },
+            )
+            if resp.status_code == 200:
+                result = resp.json()
+                if isinstance(result, list) and result and isinstance(result[0], dict):
+                    return sorted(result, key=lambda c: c.get("id", 0))
+
+        # Fallback: try AJAX endpoint
+        url = f"{base_url}/lib/ajax/service.php?sesskey={sesskey}"
+        data = [
+            {
+                "index": 0,
+                "methodname": "core_enrol_get_users_courses",
+                "args": {"userid": user_id},
+            }
+        ]
+        resp = session.post(
+            url, json=data, headers={"Content-Type": "application/json"}
+        )
+        if resp.status_code != 200:
+            return None
+        result = resp.json()
+        if (
+            result
+            and isinstance(result, list)
+            and not result[0].get("error")
+        ):
+            courses = result[0]["data"]
+            if isinstance(courses, str):
+                import json
+
+                courses = json.loads(courses)
+            return sorted(courses, key=lambda c: c.get("id", 0))
+        return None
+    except Exception:
+        return None
+
+
 def list_courses(
     session: requests.Session,
     base_url: str,
@@ -140,6 +221,14 @@ def list_courses(
             and "error" in result[0]
             and result[0]["error"]
         ):
+            # Fallback: core_course_get_courses requires admin privileges.
+            # Try core_enrol_get_users_courses which returns only enrolled
+            # courses and works for non-admin users.
+            fallback_courses = _list_enrolled_courses_fallback(
+                session, base_url, sesskey, token=token
+            )
+            if fallback_courses is not None:
+                return fallback_courses
             raise MoodleCourseError(
                 result[0].get("exception", {}).get("message", "Unknown error")
             )
@@ -147,6 +236,8 @@ def list_courses(
         courses = result[0]["data"]
         # Sort by ID ascending before returning
         return sorted(courses, key=lambda c: c.get("id", 0))
+    except MoodleCourseError:
+        raise
     except Exception as e:
         raise MoodleCourseError(f"Failed to parse courses: {e}")
 

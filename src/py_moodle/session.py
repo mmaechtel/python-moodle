@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 from typing import Any, Dict, Optional
 
-from .auth import LoginError, login
+from .auth import LoginError, login, login_with_cookie
 
 
 class MoodleSessionError(RuntimeError):
@@ -44,15 +44,23 @@ class MoodleSession:
             if self._session is not None:
                 return  # another thread won the race
 
-            session = login(
-                self.settings.url,
-                self.settings.username,
-                self.settings.password,
-                use_cas=self.settings.use_cas,
-                cas_url=self.settings.cas_url,
-                pre_configured_token=self.settings.webservice_token,
-                debug=False,
-            )
+            if self.settings.session_cookie:
+                session = login_with_cookie(
+                    self.settings.url,
+                    self.settings.session_cookie,
+                    pre_configured_token=self.settings.webservice_token,
+                    debug=False,
+                )
+            else:
+                session = login(
+                    self.settings.url,
+                    self.settings.username,
+                    self.settings.password,
+                    use_cas=self.settings.use_cas,
+                    cas_url=self.settings.cas_url,
+                    pre_configured_token=self.settings.webservice_token,
+                    debug=False,
+                )
             self._token = getattr(session, "webservice_token", None)
             self._sesskey = getattr(session, "sesskey", None)
 

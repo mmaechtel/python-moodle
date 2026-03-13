@@ -7,6 +7,7 @@ Handles session-based login (including support for CAS) and retrieves the sessio
 
 import re
 from typing import Optional
+from urllib.parse import urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -259,6 +260,65 @@ class MoodleAuth:
         return None
 
 
+def login_with_cookie(
+    url: str,
+    session_cookie: str,
+    pre_configured_token: Optional[str] = None,
+    debug: bool = False,
+) -> requests.Session:
+    """Authenticate using an existing MoodleSession browser cookie.
+
+    Args:
+        url: Base URL of the Moodle instance.
+        session_cookie: Value of the ``MoodleSession`` cookie from the browser.
+        pre_configured_token: Optional pre-created webservice token.
+        debug: Enable verbose debugging output.
+
+    Returns:
+        An authenticated ``requests.Session`` with ``sesskey`` and
+        ``webservice_token`` attributes attached.
+
+    Raises:
+        LoginError: If the cookie is invalid or expired.
+    """
+    base_url = url.rstrip("/")
+    domain = urlparse(base_url).hostname
+    session = requests.Session()
+    session.cookies.set("MoodleSession", session_cookie, domain=domain, path="/")
+
+    if debug:
+        print(f"[DEBUG] Cookie-login: GET {base_url}/my/")
+
+    resp = session.get(f"{base_url}/my/", allow_redirects=True)
+
+    if debug:
+        print(f"[DEBUG] Response {resp.status_code} {resp.url}")
+
+    # Redirect to login page means the cookie is invalid/expired
+    if "/login/" in resp.url:
+        raise LoginError(
+            "Session cookie is invalid or expired (redirected to login page)."
+        )
+
+    # Extract sesskey from the dashboard page we already fetched
+    match = re.search(r'"sesskey":"([^"]+)"', resp.text)
+    if not match:
+        match = re.search(r"M\.cfg\.sesskey\s*=\s*[\"']([^\"']+)[\"']", resp.text)
+    sesskey = match.group(1) if match else None
+
+    if debug:
+        print(f"[DEBUG] sesskey from cookie session: {sesskey}")
+
+    # Webservice token
+    ws_token = pre_configured_token
+    if debug and ws_token:
+        print("[DEBUG] Using pre-configured webservice token.")
+
+    session.sesskey = sesskey
+    session.webservice_token = ws_token
+    return session
+
+
 def enable_webservice(
     session: requests.Session,
     base_url: str,
@@ -348,4 +408,4 @@ def login(
     return session
 
 
-__all__ = ["LoginError", "MoodleAuth", "enable_webservice", "login"]
+__all__ = ["LoginError", "MoodleAuth", "enable_webservice", "login", "login_with_cookie"]

@@ -22,6 +22,7 @@ class Settings:
     use_cas: bool
     cas_url: Optional[str]
     webservice_token: Optional[str]
+    session_cookie: Optional[str] = None
 
 
 def load_settings(env: Optional[str] = None) -> Settings:
@@ -40,15 +41,34 @@ def load_settings(env: Optional[str] = None) -> Settings:
     env_name = (env or os.getenv("MOODLE_ENV", "local")).lower()
     prefix = f"MOODLE_{env_name.upper()}"
 
-    # --- Load core credentials ---
-    required_vars = ("URL", "USERNAME", "PASSWORD")
-    values = {}
-    for suffix in required_vars:
-        key = f"{prefix}_{suffix}"
-        value = os.getenv(key)
-        if not value:
-            raise ValueError(f"Missing required environment variable: {key}")
-        values[suffix.lower()] = value
+    # --- Load URL first (always required) ---
+    url_key = f"{prefix}_URL"
+    url = os.getenv(url_key)
+    if not url:
+        raise ValueError(f"Missing required environment variable: {url_key}")
+
+    # --- Load session cookie (bypasses username/password login) ---
+    session_cookie_raw = os.getenv(f"{prefix}_SESSION_COOKIE")
+    if session_cookie_raw and session_cookie_raw.lower() == "firefox":
+        from .browser import get_firefox_cookie
+
+        session_cookie = get_firefox_cookie(url)
+    else:
+        session_cookie = session_cookie_raw
+
+    username = os.getenv(f"{prefix}_USERNAME", "")
+    password = os.getenv(f"{prefix}_PASSWORD", "")
+
+    if not session_cookie and (not username or not password):
+        missing = []
+        if not username:
+            missing.append(f"{prefix}_USERNAME")
+        if not password:
+            missing.append(f"{prefix}_PASSWORD")
+        raise ValueError(
+            f"Missing required environment variable(s): {', '.join(missing)} "
+            f"(set {prefix}_SESSION_COOKIE as alternative)"
+        )
 
     # --- Load environment-specific CAS URL ---
     cas_url_key = f"{prefix}_CAS_URL"
@@ -61,12 +81,13 @@ def load_settings(env: Optional[str] = None) -> Settings:
 
     return Settings(
         env_name=env_name,
-        url=values["url"],
-        username=values["username"],
-        password=values["password"],
+        url=url,
+        username=username,
+        password=password,
         use_cas=use_cas,
         cas_url=cas_url,
         webservice_token=ws_token,
+        session_cookie=session_cookie,
     )
 
 
