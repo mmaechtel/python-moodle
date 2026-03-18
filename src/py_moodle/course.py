@@ -643,8 +643,18 @@ def get_course_with_sections_and_modules(
     sections_list = get_course(session, base_url, sesskey, courseid, token=token)
 
     # 2. Get top-level course details (like fullname, shortname)
-    all_courses = list_courses(session, base_url, token=token, sesskey=sesskey)
-    course_details = next((c for c in all_courses if c.get("id") == courseid), {})
+    # list_courses iterates over ALL courses the user can see.  If the user
+    # lacks access to any single course in that list, the whole call fails
+    # even though the target course is perfectly accessible.  Since the
+    # course details are only used for fullname/shortname (cosmetic), we
+    # treat a failure here as non-fatal and fall back to safe defaults.
+    try:
+        all_courses = list_courses(session, base_url, token=token, sesskey=sesskey)
+        course_details = next(
+            (c for c in all_courses if c.get("id") == courseid), {}
+        )
+    except (MoodleCourseError, Exception):
+        course_details = {}
 
     # 3. Build the final, clean dictionary
     course_summary = {
